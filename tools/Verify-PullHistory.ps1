@@ -1,4 +1,5 @@
 param(
+    [string]$SecondFight="M11S",
     [Parameter(Mandatory)][string]$Package,
     [Parameter(Mandatory)][string]$Archive,
     [string]$Dalamud="$env:APPDATA/XIVLauncher/addon/Hooks/dev"
@@ -115,7 +116,7 @@ try{
     $plugin.GetMethod('LoadTracks',$instance).Invoke($owner,@($check))
     'Module-free duty capture, roster, duration, clear and playback tracks verified.'
 }finally{$testFolder.Delete($true)}
-foreach($fight in 'M10S','M11S'){
+foreach($fight in 'M10S',$SecondFight){
     $file=Get-ChildItem -LiteralPath $Archive -Filter "*$fight*.log"|Sort-Object Length -Descending|Select-Object -First 1
     if(!$file){throw "Missing required local $fight recording"}
     $progress=[single]0
@@ -135,6 +136,10 @@ foreach($fight in 'M10S','M11S'){
         $healing+=$rates.Item2
     }
     if($group.Item1 -le 0 -or $group.Item2 -le 0 -or [Math]::Abs($group.Item1-$damage) -gt .01 -or [Math]::Abs($group.Item2-$healing) -gt .01){throw "$fight party output disagrees with player totals: $group vs $damage / $healing"}
+    $ranked=$plugin.GetField('damageRanks',$instance).GetValue($owner)
+    $totalDamage=($ranked | ForEach-Object {$_.Total.Damage} | Measure-Object -Sum).Sum
+    $totalHealing=($ranked | ForEach-Object {$_.Total.Healing} | Measure-Object -Sum).Sum
+    if($ranked.Length -ne 8 -or [Math]::Abs($totalDamage/($finish-$start).TotalSeconds-$group.Item1) -gt .01 -or [Math]::Abs($totalHealing/($finish-$start).TotalSeconds-$group.Item2) -gt .01){throw "Analysis breakdown differs from replay meters"}
     $rewound=$outputAt.Invoke($owner,@([ulong]0,$start))
     if($rewound.Item1 -ne 0 -or $rewound.Item2 -ne 0){throw 'Future output appeared at the start of playback'}
     "$fight end-of-pull group rates match eight player totals: $group"

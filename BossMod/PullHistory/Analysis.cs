@@ -1,0 +1,111 @@
+#nullable disable
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Numerics;
+using BossMod;
+using Dalamud.Bindings.ImGui;
+
+namespace PullHistory;
+public sealed partial class Plugin
+{
+    private sealed record AbilityResult(ActionID Skill, OutputTotals Total);
+    private sealed record PlayerResult(ulong Id, string Name, ulong Job, OutputTotals Total, int Deaths,
+        AbilityResult[] Damage, AbilityResult[] Healing);
+    private PlayerResult[] damageRanks = [], healingRanks = [];
+    private PullSummary analysisSummary;
+    private ulong analysisPlayer;
+    private bool analysisOpen, showHealing;
+
+    private void BuildAnalysis(Dictionary<(ulong Player,ActionID Skill),OutputTotals> output, HashSet<ulong> members)
+    {
+        var grouped = output.ToLookup(pair => pair.Key.Player);
+        var players = tracks.Where(t => !t.Enemy && members.Contains(t.InstanceId))
+            .GroupBy(t => t.InstanceId).Select(group =>
+            {
+                var actor = group.Last();
+                var skills = grouped[group.Key].Select(p => new AbilityResult(p.Key.Skill,p.Value)).ToArray();
+                var total = new OutputTotals(skills.Sum(s => s.Total.Damage),skills.Sum(s => s.Total.Healing));
+                return new PlayerResult(group.Key,actor.Name,actor.JobId,total,group.Sum(t => t.Deaths.Count(d => d.Item2)),
+                    skills.Where(s => s.Total.Damage > 0).OrderByDescending(s => s.Total.Damage).ToArray(),
+                    skills.Where(s => s.Total.Healing > 0).OrderByDescending(s => s.Total.Healing).ToArray());
+            }).ToArray();
+        damageRanks = players.OrderByDescending(p => p.Total.Damage).ToArray();
+        healingRanks = players.OrderByDescending(p => p.Total.Healing).ToArray();
+    }
+
+    private void DrawAnalysis()
+    {
+        ImGui.Separator();
+        ImGui.TextUnformatted($"{analysisSummary.Outcome}    Combat {analysisSummary.Duration}");
+        ImGui.SameLine();
+        DrawOutput(0,last,false);
+        if (ImGui.RadioButton("Damage",!showHealing)) showHealing=false;
+        ImGui.SameLine();
+        if (ImGui.RadioButton("Healing",showHealing)) showHealing=true;
+
+        var ranks = showHealing ? healingRanks : damageRanks;
+        var selected = ranks.FirstOrDefault(p => p.Id == analysisPlayer) ?? ranks.FirstOrDefault();
+        if (selected == null) { ImGui.TextDisabled("No recorded party members."); return; }
+        analysisPlayer=selected.Id;
+        var partyTotal = outputHistory.TryGetValue(0,out var samples) ? samples[^1].Item2 : default;
+        long partyAmount = showHealing ? partyTotal.Healing : partyTotal.Damage;
+        double elapsed = (last-first).TotalSeconds;
+        var rateLabel = showHealing ? "HPS" : "DPS";
+        var amountLabel = showHealing ? "Healing" : "Damage";
+
+        if (ImGui.BeginTable("Party analysis",5,ImGuiTableFlags.BordersInnerH | ImGuiTableFlags.Resizable))
+        {
+            try
+            {
+                foreach(var column in new[]{"Player",amountLabel,rateLabel,"Party share","Deaths"}) ImGui.TableSetupColumn(column);
+                ImGui.TableHeadersRow();
+                foreach(var row in ranks)
+                {
+                    long amount = showHealing ? row.Total.Healing : row.Total.Damage;
+                    ImGui.TableNextRow(); ImGui.TableNextColumn();
+                    var icon=row.Job == 0 ? null : textures.GetFromGameIcon(62100u+(uint)row.Job).GetWrapOrDefault();
+                    if(icon!=null){ImGui.Image(icon.Handle,new Vector2(ImGui.GetTextLineHeight())); ImGui.SameLine();}
+                    if(ImGui.Selectable($"{row.Name}##{row.Id}",row.Id==analysisPlayer))
+                    {
+                        analysisPlayer=row.Id;
+                        selected=row;
+                    }
+                    AnalysisCell($"{amount:N0}");
+                    AnalysisCell($"{(elapsed>0 ? amount/elapsed : 0):N0}");
+                    ImGui.TableNextColumn();
+                    float share=partyAmount>0 ? (float)amount/partyAmount : 0;
+                    ImGui.ProgressBar(share,new Vector2(-1,ImGui.GetTextLineHeight()),$"{share:P1}");
+                    AnalysisCell(row.Deaths.ToString());
+                }
+            }
+            finally { ImGui.EndTable(); }
+        }
+        ImGui.Spacing();
+        ImGui.TextUnformatted($"{selected.Name} · {amountLabel} by action");
+        var breakdown = showHealing ? selected.Healing : selected.Damage;
+        if (breakdown.Length == 0) { ImGui.TextDisabled("No recorded output for this metric."); return; }
+        if (!ImGui.BeginTable("Action breakdown",3,ImGuiTableFlags.BordersInnerH | ImGuiTableFlags.Resizable)) return;
+        try
+        {
+            ImGui.TableSetupColumn("Action"); ImGui.TableSetupColumn(amountLabel); ImGui.TableSetupColumn("Player share");
+            ImGui.TableHeadersRow();
+            foreach(var skill in breakdown)
+            {
+                ImGui.TableNextRow(); ImGui.TableNextColumn();
+                var name=skill.Skill.Name();
+                ImGui.TextUnformatted(string.IsNullOrEmpty(name) ? $"{skill.Skill.Type} {skill.Skill.ID}" : name);
+                long amount=showHealing ? skill.Total.Healing : skill.Total.Damage;
+                long total=showHealing ? selected.Total.Healing : selected.Total.Damage;
+                AnalysisCell($"{amount:N0}"); AnalysisCell($"{(double)amount/total:P1}");
+            }
+        }
+        finally { ImGui.EndTable(); }
+    }
+
+    private static void AnalysisCell(string value)
+    {
+        ImGui.TableNextColumn();
+        ImGui.TextUnformatted(value);
+    }
+}

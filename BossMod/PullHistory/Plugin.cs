@@ -371,6 +371,9 @@ public sealed partial class Plugin : IAsyncDalamudPlugin
             },token);
             playbackFile = file;
             playbackOpen = true;
+            analysisOpen = true;
+            analysisPlayer = 0;
+            showHealing = false;
             playbackError = null;
             tracks = null;
             playing = false;

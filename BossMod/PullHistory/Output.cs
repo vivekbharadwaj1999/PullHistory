@@ -13,6 +13,8 @@ public sealed partial class Plugin
 
     private void LoadOutput(Replay replay)
     {
+        var abilities = new Dictionary<(ulong Player, ActionID Skill),OutputTotals>();
+        var members = new HashSet<ulong>();
         var series = new Dictionary<ulong,List<(DateTime,OutputTotals)>>();
         var partyChanges = replay.Ops.OfType<PartyState.OpModify>().Where(p => p.Slot >= 0 && p.Slot < 8).ToArray();
         var party = new ulong[8];
@@ -23,6 +25,7 @@ public sealed partial class Plugin
             {
                 var update = partyChanges[change++];
                 party[update.Slot] = update.Member.InstanceId;
+                if (update.Member.InstanceId != 0) members.Add(update.Member.InstanceId);
             }
             foreach (var target in action.Targets)
                 foreach (var effect in target.Effects.AsSpan())
@@ -37,9 +40,15 @@ public sealed partial class Plugin
                     if (owner?.Type != ActorType.Player) continue;
                     int amount = effect.DamageHealValue;
                     Add(owner.InstanceID, action.Timestamp, heal, amount);
-                    if (Array.IndexOf(party, owner.InstanceID) >= 0) Add(0, action.Timestamp, heal, amount);
+                    if (Array.IndexOf(party, owner.InstanceID) < 0) continue;
+                    Add(0, action.Timestamp, heal, amount);
+                    var key = (owner.InstanceID, action.ID);
+                    var prior = abilities.GetValueOrDefault(key);
+                    abilities[key] = new(prior.Damage + (heal ? 0 : amount), prior.Healing + (heal ? amount : 0));
                 }
         }
+        foreach (var update in partyChanges) members.Add(update.Member.InstanceId);
+        BuildAnalysis(abilities, members);
         outputHistory = series.ToDictionary(p => p.Key, p => p.Value.ToArray());
 
         void Add(ulong actor, DateTime time, bool heal, int amount)

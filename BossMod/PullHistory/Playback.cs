@@ -103,8 +103,8 @@ public sealed partial class Plugin
     private void DrawPlayback()
     {
         if (!playbackOpen || playbackEntry == null) { ReleaseRadar(); return; }
-        ImGui.SetNextWindowSize(new Vector2(1460, 570), ImGuiCond.FirstUseEver);
-        var visible = ImGui.Begin("Pull playback###PullRadarPlayback", ref playbackOpen);
+        ImGui.SetNextWindowSize(analysisOpen ? new Vector2(820,620) : new Vector2(1460,570), ImGuiCond.FirstUseEver);
+        var visible = ImGui.Begin(analysisOpen ? "Pull analysis###PullHistoryAnalysis" : "Pull playback###PullRadarPlayback", ref playbackOpen);
         try
         {
             if (!visible) { clockTick=Stopwatch.GetTimestamp(); return; }
@@ -116,13 +116,6 @@ public sealed partial class Plugin
             }
             ImGui.SameLine();
             ImGui.TextUnformatted(PullLabel(playbackFile));
-            ImGui.SameLine();
-            bool showRotations = playbackSettings.ShowRotationsAndCastBars;
-            if (ImGui.Checkbox("Show rotations and cast bars", ref showRotations))
-            {
-                playbackSettings.ShowRotationsAndCastBars = showRotations;
-                pluginInterface.SavePluginConfig(playbackSettings);
-            }
             if (tracks == null && playbackError == null)
             {
                 var task=(Task<BossMod.Replay>)playbackEntry;
@@ -130,11 +123,27 @@ public sealed partial class Plugin
                 if (!task.IsCompletedSuccessfully) throw new InvalidDataException("BMR could not read this recording.");
                 var replay = task.Result;
                 LoadTracks(replay);
-                radar = new ReplayRadar(replay);
+                analysisSummary = Summarize(replay);
                 clockTick=Stopwatch.GetTimestamp();
             }
             if (playbackError == null)
             {
+                ImGui.SameLine();
+                if (analysisOpen)
+                {
+                    if (ImGui.Button("Watch replay")) { analysisOpen=false; clockTick=Stopwatch.GetTimestamp(); return; }
+                    DrawAnalysis();
+                    return;
+                }
+                if (ImGui.Button("Analysis")) { playing=false; analysisOpen=true; return; }
+                radar ??= new ReplayRadar(((Task<BossMod.Replay>)playbackEntry).Result);
+            ImGui.SameLine();
+            bool showRotations = playbackSettings.ShowRotationsAndCastBars;
+            if (ImGui.Checkbox("Show rotations and cast bars", ref showRotations))
+            {
+                playbackSettings.ShowRotationsAndCastBars = showRotations;
+                pluginInterface.SavePluginConfig(playbackSettings);
+            }
                 float duration=(float)(last-first).TotalSeconds;
                 long now=Stopwatch.GetTimestamp();
                 if (playing) seconds=Math.Min(duration,seconds+(float)((now-clockTick)/(double)Stopwatch.Frequency)*rate);
