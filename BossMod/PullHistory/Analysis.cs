@@ -52,17 +52,17 @@ public sealed partial class Plugin
         var partyTotal = outputHistory.TryGetValue(0,out var samples) ? samples[^1].Item2 : default;
         long partyAmount = showHealing ? partyTotal.Healing : partyTotal.Damage;
         double elapsed = (last-first).TotalSeconds;
-        var rateLabel = showHealing ? "HPS" : "DPS";
+        var highestRaidDps = showHealing ? 0m : ranks.Max(player => ReportRow(player.Id)?.RaidDps ?? 0m);
         var amountLabel = showHealing ? "Healing" : "Damage";
 
         DrawReportImport();
         if (showHealing)
             ImGui.TextWrapped("Effective healing and overheal are estimated from HP before each heal. Raw HPS includes both. Missing HP samples remain unclassified.");
-        if (ImGui.BeginTable(showHealing ? "Party healing" : "Party damage",showHealing ? 9 : 6,ImGuiTableFlags.BordersInnerH | ImGuiTableFlags.Resizable))
+        if (ImGui.BeginTable(showHealing ? "Party healing" : "Party damage",showHealing ? 9 : 7,ImGuiTableFlags.BordersInnerH | ImGuiTableFlags.Resizable))
         {
             try
             {
-                foreach(var column in (showHealing ? new[]{"Player","Raw healing","Eff. (est.)","Overheal (est.)","Absorbed¹","Raw HPS","Party share","Parse %¹","Deaths"} : new[]{"Player",amountLabel,rateLabel,"Party share","Parse %¹","Deaths"})) ImGui.TableSetupColumn(column);
+                foreach(var column in (showHealing ? new[]{"Player","Raw healing","Eff. (est.)","Overheal (est.)","Absorbed","Raw HPS","Party share","Parse %","Deaths"} : new[]{"Player",amountLabel,"Recorded DPS","rDPS","Party share","Parse %","Deaths"})) ImGui.TableSetupColumn(column);
                 ImGui.TableHeadersRow();
                 foreach(var row in ranks)
                 {
@@ -81,17 +81,27 @@ public sealed partial class Plugin
                     {
                         AnalysisCell($"{row.Total.Effective:N0}");
                         AnalysisCell($"{row.Total.Excess:N0}");
-                        AnalysisCell(report?.Absorbed?.ToString("N0") ?? "—");
+                        AnalysisCell(report?.Absorbed?.ToString("N0") ?? "â€”");
                         if (ImGui.IsItemHovered()) ImGui.SetTooltip("Reported damage absorbed by this player's shields. Local shield snapshots combine all sources.");
                     }
                     ImGui.TableNextColumn();
                     var highest = showHealing ? ranks[0].Total.Healing : ranks[0].Total.Damage;
                     ImGui.ProgressBar(highest > 0 ? (float)amount/highest : 0, new Vector2(-1,ImGui.GetTextLineHeight()), $"{(elapsed>0 ? amount/elapsed : 0):N0}");
                     ImGui.TableNextColumn();
+                    if (!showHealing)
+                    {
+                        if (report?.RaidDps is decimal raidDps)
+                            ImGui.ProgressBar(highestRaidDps > 0 ? (float)(raidDps / highestRaidDps) : 0,
+                                new Vector2(-1, ImGui.GetTextLineHeight()), $"{raidDps:N1}");
+                        else
+                            ImGui.TextDisabled("â€”");
+                        if (ImGui.IsItemHovered()) ImGui.SetTooltip("Raid-contributing DPS from this pull's report. Import Name and rDPS under Report values.");
+                        ImGui.TableNextColumn();
+                    }
                     float share=partyAmount>0 ? (float)amount/partyAmount : 0;
                     ImGui.ProgressBar(share,new Vector2(-1,ImGui.GetTextLineHeight()),$"{share:P1}");
                     var percentile = showHealing ? report?.HealingParse : report?.DamageParse;
-                    AnalysisCell(percentile?.ToString("0.##") ?? "—");
+                    AnalysisCell(percentile?.ToString("0.##") ?? "â€”");
                     if (ImGui.IsItemHovered()) ImGui.SetTooltip("Percentile from a matching external report. A dash means unavailable.");
                     AnalysisCell(row.Deaths.ToString());
                 }

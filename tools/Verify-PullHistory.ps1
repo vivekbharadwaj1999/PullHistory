@@ -23,9 +23,9 @@ $static=[Reflection.BindingFlags]'Static,NonPublic'
 $instance=[Reflection.BindingFlags]'Instance,NonPublic'
 $roster=[Linq.Enumerable]::ToLookup[string,string,ulong]([string[]]@('Example Player'),[Func[string,string]]{param($s) $s},[Func[string,ulong]]{param($s) [ulong]123})
 $parseReport=$plugin.GetMethod('ParseReport',$static)
-$report=$parseReport.Invoke($null,@("Name`tParse %`tAbsorbed`nExample Player`t82.5`t123,000",$roster,$null,$false))
+$report=$parseReport.Invoke($null,@("Name`tParse %`tAbsorbed`trDPS`nExample Player`t82.5`t123,000`t42,245.6",$roster,$null,$false))
 $report=$parseReport.Invoke($null,@("Name`tParse %`nExample Player`t0",$roster,$report,$true))
-if($report[[ulong]123].DamageParse -ne 82.5 -or $report[[ulong]123].HealingParse -ne 0 -or $report[[ulong]123].Absorbed -ne 123000){throw 'Report metric import failed'}
+if($report[[ulong]123].DamageParse -ne 82.5 -or $report[[ulong]123].HealingParse -ne 0 -or $report[[ulong]123].Absorbed -ne 123000 -or $report[[ulong]123].RaidDps -ne 42245.6){throw 'Report metric import failed'}
 $summary=$plugin.GetMethod('Summarize',$static)
 $testFolder=[IO.Directory]::CreateDirectory((Join-Path ([IO.Path]::GetTempPath()) ('pull-history-test-'+[guid]::NewGuid())))
 try{
@@ -129,6 +129,12 @@ foreach($fight in 'M10S',$SecondFight){
     $meta=$summary.Invoke($null,@($rec))
     if($meta.Members.Length -ne 8 -or ($meta.Members.Job -contains 0) -or $meta.Duration -eq '—'){throw "$fight roster or duration failed"}
     $plugin.GetMethod('LoadTracks',$instance).Invoke($owner,@($rec))
+    $lanes=$plugin.GetField('playerLanes',$instance).GetValue($owner)
+    $bossLane=$plugin.GetField('bossLane',$instance).GetValue($owner)
+    $recaps=$plugin.GetField('deathRecaps',$instance).GetValue($owner)
+    $expectedDeaths=($plugin.GetField('damageRanks',$instance).GetValue($owner) | Measure-Object -Property Deaths -Sum).Sum
+    if ($lanes.Count -ne 8 -or $bossLane.Count -lt 1 -or $recaps.Length -ne $expectedDeaths) {throw 'Timeline or death recap mismatch'}
+    "$fight verified $($lanes.Count) player lanes, $($bossLane.Count) boss casts and $($recaps.Length) deaths."
     $outputAt=$plugin.GetMethod('OutputAt',$instance)
     $start=$plugin.GetField('first',$instance).GetValue($owner)
     $finish=$plugin.GetField('last',$instance).GetValue($owner)

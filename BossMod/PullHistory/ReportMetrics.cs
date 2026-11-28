@@ -8,7 +8,7 @@ using Dalamud.Bindings.ImGui;
 namespace PullHistory;
 public sealed partial class Plugin
 {
-    public sealed record ReportMetrics(decimal? DamageParse, decimal? HealingParse, long? Absorbed);
+    public sealed record ReportMetrics(decimal? DamageParse, decimal? HealingParse, long? Absorbed, decimal? RaidDps = null);
     private string importMessage;
 
     private ReportMetrics ReportRow(ulong player)
@@ -24,7 +24,7 @@ public sealed partial class Plugin
         try
         {
             ImGui.TextUnformatted("Copy tab-separated rows with a header from this same pull.");
-            ImGui.TextUnformatted("Required: Name. Optional: Parse %, Damage parse, Healing parse, Absorbed.");
+            ImGui.TextUnformatted("Required: Name. Optional: Parse %, Damage parse, Healing parse, Absorbed, rDPS.");
             ImGui.TextUnformatted($"Parse % imports as {(showHealing ? "healing" : "damage")} percentile. Absorbed is a damage amount.");
             if (ImGui.Button("Import clipboard for this pull"))
             {
@@ -55,7 +55,8 @@ public sealed partial class Plugin
         if (healing && heal < 0) heal = generic;
         if (!healing && damage < 0) damage = generic;
         int shield = Array.IndexOf(header,"absorbed");
-        if (name < 0 || Math.Max(shield, Math.Max(damage,heal)) < 0) throw new FormatException("Missing Name or metric header.");
+        int raidDpsColumn = Array.IndexOf(header,"rdps");
+        if (name < 0 || (shield < 0 && damage < 0 && heal < 0 && raidDpsColumn < 0)) throw new FormatException("Missing Name or metric header.");
         var result = previous == null ? new Dictionary<ulong,ReportMetrics>() : new(previous);
         var touched = new HashSet<ulong>();
         foreach (var line in lines.Skip(1))
@@ -82,7 +83,16 @@ public sealed partial class Plugin
                     throw new FormatException("Absorbed must be a whole damage amount.");
                 absorbed = value;
             }
-            result[ids[0]] = new(Percent(damage,prior?.DamageParse),Percent(heal,prior?.HealingParse),absorbed);
+            decimal? raidDps = prior?.RaidDps;
+            var raidCell = Cell(raidDpsColumn);
+            if (raidCell is not ("" or "—" or "-"))
+            {
+                if (!System.Text.RegularExpressions.Regex.IsMatch(raidCell, @"^(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)(?:\.[0-9]+)?$") ||
+                    !decimal.TryParse(raidCell, NumberStyles.AllowThousands | NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var value))
+                    throw new FormatException("Use an rDPS amount such as 42,245.6.");
+                raidDps = value;
+            }
+            result[ids[0]] = new(Percent(damage,prior?.DamageParse),Percent(heal,prior?.HealingParse),absorbed,raidDps);
         }
         if (touched.Count == 0) throw new FormatException("Include at least one player row.");
         return result;

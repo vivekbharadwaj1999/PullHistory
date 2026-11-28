@@ -374,6 +374,7 @@ public sealed partial class Plugin : IAsyncDalamudPlugin
             playbackOpen = true;
             analysisOpen = true;
             analysisPlayer = 0;
+            timelineOpen=false; timelineZoom=1; timelineStart=0;
             importMessage = null;
             showHealing = false;
             playbackError = null;
