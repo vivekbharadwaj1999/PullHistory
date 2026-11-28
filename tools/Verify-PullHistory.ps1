@@ -21,6 +21,11 @@ if(!($resources -like 'BossMod.Shaders.Compiled.*') -or !($resources -like 'Boss
 [BossMod.Service]::Config.Initialize()
 $static=[Reflection.BindingFlags]'Static,NonPublic'
 $instance=[Reflection.BindingFlags]'Instance,NonPublic'
+$roster=[Linq.Enumerable]::ToLookup[string,string,ulong]([string[]]@('Example Player'),[Func[string,string]]{param($s) $s},[Func[string,ulong]]{param($s) [ulong]123})
+$parseReport=$plugin.GetMethod('ParseReport',$static)
+$report=$parseReport.Invoke($null,@("Name`tParse %`tAbsorbed`nExample Player`t82.5`t123,000",$roster,$null,$false))
+$report=$parseReport.Invoke($null,@("Name`tParse %`nExample Player`t0",$roster,$report,$true))
+if($report[[ulong]123].DamageParse -ne 82.5 -or $report[[ulong]123].HealingParse -ne 0 -or $report[[ulong]123].Absorbed -ne 123000){throw 'Report metric import failed'}
 $summary=$plugin.GetMethod('Summarize',$static)
 $testFolder=[IO.Directory]::CreateDirectory((Join-Path ([IO.Path]::GetTempPath()) ('pull-history-test-'+[guid]::NewGuid())))
 try{
@@ -140,6 +145,18 @@ foreach($fight in 'M10S',$SecondFight){
     $totalDamage=($ranked | ForEach-Object {$_.Total.Damage} | Measure-Object -Sum).Sum
     $totalHealing=($ranked | ForEach-Object {$_.Total.Healing} | Measure-Object -Sum).Sum
     if($ranked.Length -ne 8 -or [Math]::Abs($totalDamage/($finish-$start).TotalSeconds-$group.Item1) -gt .01 -or [Math]::Abs($totalHealing/($finish-$start).TotalSeconds-$group.Item2) -gt .01){throw "Analysis breakdown differs from replay meters"}
+    $effective=0L
+    $overheal=0L
+    foreach ($player in $ranked) {
+        foreach ($skill in $player.Healing) {
+            $v=$skill.Total
+            if ($v.Effective -lt 0 -or $v.Excess -lt 0 -or $v.Effective+$v.Excess -gt $v.Healing) {throw 'Invalid healing split'}
+            $effective+=$v.Effective
+            $overheal+=$v.Excess
+        }
+    }
+    if ($effective -le 0 -or $overheal -le 0) {throw 'Missing healing split on eight-player fixture'}
+    "$fight estimated effective $effective, overheal $overheal, unclassified $($totalHealing-$effective-$overheal)"
     $rewound=$outputAt.Invoke($owner,@([ulong]0,$start))
     if($rewound.Item1 -ne 0 -or $rewound.Item2 -ne 0){throw 'Future output appeared at the start of playback'}
     "$fight end-of-pull group rates match eight player totals: $group"

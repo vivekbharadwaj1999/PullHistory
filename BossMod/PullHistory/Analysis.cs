@@ -25,7 +25,8 @@ public sealed partial class Plugin
             {
                 var actor = group.Last();
                 var skills = grouped[group.Key].Select(p => new AbilityResult(p.Key.Skill,p.Value)).ToArray();
-                var total = new OutputTotals(skills.Sum(s => s.Total.Damage),skills.Sum(s => s.Total.Healing));
+                var total = new OutputTotals(skills.Sum(s => s.Total.Damage),skills.Sum(s => s.Total.Healing),
+                    skills.Sum(s => s.Total.Effective),skills.Sum(s => s.Total.Excess));
                 return new PlayerResult(group.Key,actor.Name,actor.JobId,total,group.Sum(t => t.Deaths.Count(d => d.Item2)),
                     skills.Where(s => s.Total.Damage > 0).OrderByDescending(s => s.Total.Damage).ToArray(),
                     skills.Where(s => s.Total.Healing > 0).OrderByDescending(s => s.Total.Healing).ToArray());
@@ -54,11 +55,14 @@ public sealed partial class Plugin
         var rateLabel = showHealing ? "HPS" : "DPS";
         var amountLabel = showHealing ? "Healing" : "Damage";
 
-        if (ImGui.BeginTable("Party analysis",5,ImGuiTableFlags.BordersInnerH | ImGuiTableFlags.Resizable))
+        DrawReportImport();
+        if (showHealing)
+            ImGui.TextWrapped("Effective healing and overheal are estimated from HP before each heal. Raw HPS includes both. Missing HP samples remain unclassified.");
+        if (ImGui.BeginTable(showHealing ? "Party healing" : "Party damage",showHealing ? 9 : 6,ImGuiTableFlags.BordersInnerH | ImGuiTableFlags.Resizable))
         {
             try
             {
-                foreach(var column in new[]{"Player",amountLabel,rateLabel,"Party share","Deaths"}) ImGui.TableSetupColumn(column);
+                foreach(var column in (showHealing ? new[]{"Player","Raw healing","Eff. (est.)","Overheal (est.)","Absorbed¹","Raw HPS","Party share","Parse %¹","Deaths"} : new[]{"Player",amountLabel,rateLabel,"Party share","Parse %¹","Deaths"})) ImGui.TableSetupColumn(column);
                 ImGui.TableHeadersRow();
                 foreach(var row in ranks)
                 {
@@ -72,10 +76,23 @@ public sealed partial class Plugin
                         selected=row;
                     }
                     AnalysisCell($"{amount:N0}");
-                    AnalysisCell($"{(elapsed>0 ? amount/elapsed : 0):N0}");
+                    var report = ReportRow(row.Id);
+                    if (showHealing)
+                    {
+                        AnalysisCell($"{row.Total.Effective:N0}");
+                        AnalysisCell($"{row.Total.Excess:N0}");
+                        AnalysisCell(report?.Absorbed?.ToString("N0") ?? "—");
+                        if (ImGui.IsItemHovered()) ImGui.SetTooltip("Reported damage absorbed by this player's shields. Local shield snapshots combine all sources.");
+                    }
+                    ImGui.TableNextColumn();
+                    var highest = showHealing ? ranks[0].Total.Healing : ranks[0].Total.Damage;
+                    ImGui.ProgressBar(highest > 0 ? (float)amount/highest : 0, new Vector2(-1,ImGui.GetTextLineHeight()), $"{(elapsed>0 ? amount/elapsed : 0):N0}");
                     ImGui.TableNextColumn();
                     float share=partyAmount>0 ? (float)amount/partyAmount : 0;
                     ImGui.ProgressBar(share,new Vector2(-1,ImGui.GetTextLineHeight()),$"{share:P1}");
+                    var percentile = showHealing ? report?.HealingParse : report?.DamageParse;
+                    AnalysisCell(percentile?.ToString("0.##") ?? "—");
+                    if (ImGui.IsItemHovered()) ImGui.SetTooltip("Percentile from a matching external report. A dash means unavailable.");
                     AnalysisCell(row.Deaths.ToString());
                 }
             }
@@ -85,10 +102,11 @@ public sealed partial class Plugin
         ImGui.TextUnformatted($"{selected.Name} Â· {amountLabel} by action");
         var breakdown = showHealing ? selected.Healing : selected.Damage;
         if (breakdown.Length == 0) { ImGui.TextDisabled("No recorded output for this metric."); return; }
-        if (!ImGui.BeginTable("Action breakdown",3,ImGuiTableFlags.BordersInnerH | ImGuiTableFlags.Resizable)) return;
+        if (!ImGui.BeginTable(showHealing ? "Healing breakdown" : "Damage breakdown",showHealing ? 5 : 3,ImGuiTableFlags.BordersInnerH | ImGuiTableFlags.Resizable)) return;
         try
         {
             ImGui.TableSetupColumn("Action"); ImGui.TableSetupColumn(amountLabel); ImGui.TableSetupColumn("Player share");
+            if (showHealing) { ImGui.TableSetupColumn("Effective (est.)"); ImGui.TableSetupColumn("Overheal (est.)"); }
             ImGui.TableHeadersRow();
             foreach(var skill in breakdown)
             {
@@ -98,6 +116,7 @@ public sealed partial class Plugin
                 long amount=showHealing ? skill.Total.Healing : skill.Total.Damage;
                 long total=showHealing ? selected.Total.Healing : selected.Total.Damage;
                 AnalysisCell($"{amount:N0}"); AnalysisCell($"{(double)amount/total:P1}");
+                if (showHealing) { AnalysisCell($"{skill.Total.Effective:N0}"); AnalysisCell($"{skill.Total.Excess:N0}"); }
             }
         }
         finally { ImGui.EndTable(); }

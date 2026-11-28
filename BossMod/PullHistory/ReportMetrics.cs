@@ -1,0 +1,90 @@
+#nullable disable
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using Dalamud.Bindings.ImGui;
+
+namespace PullHistory;
+public sealed partial class Plugin
+{
+    public sealed record ReportMetrics(decimal? DamageParse, decimal? HealingParse, long? Absorbed);
+    private string importMessage;
+
+    private ReportMetrics ReportRow(ulong player)
+    {
+        return playbackSettings.Reports.TryGetValue(playbackFile.Name, out var report) ? report.GetValueOrDefault(player) : null;
+    }
+
+    private void DrawReportImport()
+    {
+        ImGui.SameLine();
+        if (ImGui.SmallButton("Report values...")) ImGui.OpenPopup("Import report values");
+        if (!ImGui.BeginPopup("Import report values")) return;
+        try
+        {
+            ImGui.TextUnformatted("Copy tab-separated rows with a header from this same pull.");
+            ImGui.TextUnformatted("Required: Name. Optional: Parse %, Damage parse, Healing parse, Absorbed.");
+            ImGui.TextUnformatted($"Parse % imports as {(showHealing ? "healing" : "damage")} percentile. Absorbed is a damage amount.");
+            if (ImGui.Button("Import clipboard for this pull"))
+            {
+                try
+                {
+                    var previous = playbackSettings.Reports.GetValueOrDefault(playbackFile.Name);
+                    var report = ParseReport(ImGui.GetClipboardText(), damageRanks.ToLookup(p => p.Name,p => p.Id,StringComparer.OrdinalIgnoreCase), previous, showHealing);
+                    playbackSettings.Reports[playbackFile.Name] = report;
+                    pluginInterface.SavePluginConfig(playbackSettings);
+                    importMessage = "Imported report values for this pull.";
+                }
+                catch (Exception ex) { importMessage = ex.Message; }
+            }
+            if (!string.IsNullOrEmpty(importMessage)) ImGui.TextUnformatted(importMessage);
+        }
+        finally { ImGui.EndPopup(); }
+    }
+
+    private static Dictionary<ulong,ReportMetrics> ParseReport(string input, ILookup<string,ulong> roster,
+        Dictionary<ulong,ReportMetrics> previous, bool healing)
+    {
+        if (string.IsNullOrWhiteSpace(input) || input.Length > 65536) throw new FormatException("Copy a table with its headers first.");
+        var lines = input.TrimEnd('\r','\n').Split('\n',StringSplitOptions.RemoveEmptyEntries);
+        var header = lines[0].TrimEnd('\r').Split('\t').Select(s => s.Trim().ToLowerInvariant()).ToArray();
+        int name = Array.FindIndex(header,s => s is "name" or "player");
+        int generic = Array.IndexOf(header,"parse %");
+        int damage = Array.IndexOf(header,"damage parse"), heal = Array.IndexOf(header,"healing parse");
+        if (healing && heal < 0) heal = generic;
+        if (!healing && damage < 0) damage = generic;
+        int shield = Array.IndexOf(header,"absorbed");
+        if (name < 0 || Math.Max(shield, Math.Max(damage,heal)) < 0) throw new FormatException("Missing Name or metric header.");
+        var result = previous == null ? new Dictionary<ulong,ReportMetrics>() : new(previous);
+        var touched = new HashSet<ulong>();
+        foreach (var line in lines.Skip(1))
+        {
+            var cells = line.TrimEnd('\r').Split('\t');
+            if (cells.Length != header.Length) throw new FormatException("Column count differs from the header.");
+            var ids = roster[cells[name].Trim()].ToArray();
+            if (ids.Length != 1 || !touched.Add(ids[0])) throw new FormatException("Each row must match one unique player in this pull.");
+            var prior = result.GetValueOrDefault(ids[0]);
+            string Cell(int index) => index < 0 ? "" : cells[index].Trim();
+            decimal? Percent(int index, decimal? old)
+            {
+                var s = Cell(index);
+                if (s is "" or "—" or "-") return old;
+                if (!decimal.TryParse(s.TrimEnd('%'),NumberStyles.AllowDecimalPoint,CultureInfo.InvariantCulture,out var value) || value < 0 || value > 100)
+                    throw new FormatException("Percentiles must be between 0 and 100.");
+                return value;
+            }
+            long? absorbed = prior?.Absorbed;
+            var raw = Cell(shield);
+            if (raw is not ("" or "—" or "-"))
+            {
+                if (!long.TryParse(raw,NumberStyles.AllowThousands,CultureInfo.InvariantCulture,out long value) || value < 0)
+                    throw new FormatException("Absorbed must be a whole damage amount.");
+                absorbed = value;
+            }
+            result[ids[0]] = new(Percent(damage,prior?.DamageParse),Percent(heal,prior?.HealingParse),absorbed);
+        }
+        if (touched.Count == 0) throw new FormatException("Include at least one player row.");
+        return result;
+    }
+}

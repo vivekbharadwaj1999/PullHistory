@@ -45,6 +45,7 @@ public sealed partial class Plugin : IAsyncDalamudPlugin
     {
         public int Version { get; set; } = 1;
         public string LogFolder { get; set; }
+        public Dictionary<string, Dictionary<ulong, ReportMetrics>> Reports { get; set; } = new();
         public int PullLimit { get; set; } = 100;
         public bool ShowRotationsAndCastBars { get; set; }
     }
@@ -373,6 +374,7 @@ public sealed partial class Plugin : IAsyncDalamudPlugin
             playbackOpen = true;
             analysisOpen = true;
             analysisPlayer = 0;
+            importMessage = null;
             showHealing = false;
             playbackError = null;
             tracks = null;
