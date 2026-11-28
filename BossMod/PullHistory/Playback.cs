@@ -124,10 +124,12 @@ public sealed partial class Plugin
                 var replay = task.Result;
                 LoadTracks(replay);
                 analysisSummary = Summarize(replay);
+                LoadReportForPull();
                 clockTick=Stopwatch.GetTimestamp();
             }
             if (playbackError == null)
             {
+                FinishReportLookup();
                 ImGui.SameLine();
                 if (analysisOpen)
                 {

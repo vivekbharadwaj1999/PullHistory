@@ -8,7 +8,7 @@ using Dalamud.Bindings.ImGui;
 namespace PullHistory;
 public sealed partial class Plugin
 {
-    public sealed record ReportMetrics(decimal? DamageParse, decimal? HealingParse, long? Absorbed, decimal? RaidDps = null);
+    public sealed record ReportMetrics(decimal? DamageParse, decimal? HealingParse, long? Absorbed, decimal? RaidDps = null, bool RoundedRate = false, bool EstimatedDamageParse = false, bool EstimatedHealingParse = false);
     private string importMessage;
 
     private ReportMetrics ReportRow(ulong player)
@@ -23,6 +23,7 @@ public sealed partial class Plugin
         if (!ImGui.BeginPopup("Import report values")) return;
         try
         {
+            DrawReportLink();
             ImGui.TextUnformatted("Copy tab-separated rows with a header from this same pull.");
             ImGui.TextUnformatted("Required: Name. Optional: Parse %, Damage parse, Healing parse, Absorbed, rDPS.");
             ImGui.TextUnformatted($"Parse % imports as {(showHealing ? "healing" : "damage")} percentile. Absorbed is a damage amount.");
@@ -62,6 +63,10 @@ public sealed partial class Plugin
         foreach (var line in lines.Skip(1))
         {
             var cells = line.TrimEnd('\r').Split('\t');
+            if (name < cells.Length && cells[name].Trim() is "Total" or "Limit Break") continue;
+            int amount = Array.IndexOf(header,"amount");
+            if (cells.Length == header.Length+1 && amount>=0 && amount+1<cells.Length)
+                cells = cells.Where((_,i)=>i!=amount+1).ToArray();
             if (cells.Length != header.Length) throw new FormatException("Column count differs from the header.");
             var ids = roster[cells[name].Trim()].ToArray();
             if (ids.Length != 1 || !touched.Add(ids[0])) throw new FormatException("Each row must match one unique player in this pull.");
@@ -71,7 +76,7 @@ public sealed partial class Plugin
             {
                 var s = Cell(index);
                 if (s is "" or "—" or "-") return old;
-                if (!decimal.TryParse(s.TrimEnd('%'),NumberStyles.AllowDecimalPoint,CultureInfo.InvariantCulture,out var value) || value < 0 || value > 100)
+                if (!decimal.TryParse(s.TrimStart('~').TrimEnd('%'),NumberStyles.AllowDecimalPoint,CultureInfo.InvariantCulture,out var value) || value < 0 || value > 100)
                     throw new FormatException("Percentiles must be between 0 and 100.");
                 return value;
             }
@@ -84,15 +89,20 @@ public sealed partial class Plugin
                 absorbed = value;
             }
             decimal? raidDps = prior?.RaidDps;
+            bool rounded = prior?.RoundedRate ?? false;
             var raidCell = Cell(raidDpsColumn);
             if (raidCell is not ("" or "—" or "-"))
             {
+                rounded = raidCell.EndsWith("K",StringComparison.OrdinalIgnoreCase);
+                if (rounded) raidCell=raidCell[..^1];
                 if (!System.Text.RegularExpressions.Regex.IsMatch(raidCell, @"^(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)(?:\.[0-9]+)?$") ||
                     !decimal.TryParse(raidCell, NumberStyles.AllowThousands | NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var value))
                     throw new FormatException("Use an rDPS amount such as 42,245.6.");
-                raidDps = value;
+                raidDps = rounded ? value*1000 : value;
             }
-            result[ids[0]] = new(Percent(damage,prior?.DamageParse),Percent(heal,prior?.HealingParse),absorbed,raidDps);
+            result[ids[0]] = new(Percent(damage,prior?.DamageParse),Percent(heal,prior?.HealingParse),absorbed,raidDps,rounded,
+                Estimated(damage,prior?.EstimatedDamageParse ?? false),Estimated(heal,prior?.EstimatedHealingParse ?? false));
+            bool Estimated(int index,bool old) => Cell(index) is "" or "—" or "-" ? old : Cell(index).StartsWith('~');
         }
         if (touched.Count == 0) throw new FormatException("Include at least one player row.");
         return result;

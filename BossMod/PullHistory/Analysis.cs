@@ -92,7 +92,7 @@ public sealed partial class Plugin
                     {
                         if (report?.RaidDps is decimal raidDps)
                             ImGui.ProgressBar(highestRaidDps > 0 ? (float)(raidDps / highestRaidDps) : 0,
-                                new Vector2(-1, ImGui.GetTextLineHeight()), $"{raidDps:N1}");
+                                new Vector2(-1, ImGui.GetTextLineHeight()), report.RoundedRate ? $"~{raidDps/1000:0.0}K" : $"{raidDps:N1}");
                         else
                             ImGui.TextDisabled("—");
                         if (ImGui.IsItemHovered()) ImGui.SetTooltip("Raid-contributing DPS from this pull's report. Import Name and rDPS under Report values.");
@@ -101,7 +101,8 @@ public sealed partial class Plugin
                     float share=partyAmount>0 ? (float)amount/partyAmount : 0;
                     ImGui.ProgressBar(share,new Vector2(-1,ImGui.GetTextLineHeight()),$"{share:P1}");
                     var percentile = showHealing ? report?.HealingParse : report?.DamageParse;
-                    AnalysisCell(percentile?.ToString("0.##") ?? "—");
+                    var estimate = showHealing ? report?.EstimatedHealingParse : report?.EstimatedDamageParse;
+                    AnalysisCell(percentile.HasValue ? (estimate==true ? "~" : "")+percentile.Value.ToString("0.##") : "—");
                     if (ImGui.IsItemHovered()) ImGui.SetTooltip("Percentile from a matching external report. A dash means unavailable.");
                     AnalysisCell(row.Deaths.ToString());
                 }

@@ -26,6 +26,12 @@ $parseReport=$plugin.GetMethod('ParseReport',$static)
 $report=$parseReport.Invoke($null,@("Name`tParse %`tAbsorbed`trDPS`nExample Player`t82.5`t123,000`t42,245.6",$roster,$null,$false))
 $report=$parseReport.Invoke($null,@("Name`tParse %`nExample Player`t0",$roster,$report,$true))
 if($report[[ulong]123].DamageParse -ne 82.5 -or $report[[ulong]123].HealingParse -ne 0 -or $report[[ulong]123].Absorbed -ne 123000 -or $report[[ulong]123].RaidDps -ne 42245.6){throw 'Report metric import failed'}
+$archon=$parseReport.Invoke($null,@("Parse %`tName`tAmount`trDPS`n~26`tExample Player`t8.50%`t10.99M`t21.6K`n34`tTotal`t100%`t129.28M`t254.1K",$roster,$null,$false))
+$metric=$archon[[ulong]123]
+if ($metric.RaidDps -ne 21600 -or !$metric.RoundedRate -or $metric.DamageParse -ne 26 -or !$metric.EstimatedDamageParse) {throw 'Archon import precision lost'}
+$fixture=[Text.Json.JsonDocument]::Parse('{"startTime":100000,"fights":[{"id":1,"kill":false,"startTime":100,"endTime":100100},{"id":2,"kill":true,"startTime":200000,"endTime":732000}]}')
+$matched=$plugin.GetMethod('MatchFight',$static).Invoke($null,@($fixture.RootElement,[long]300001,[double]531))
+if($matched -ne 2){throw 'Report matching selected the wrong pull'}
 $summary=$plugin.GetMethod('Summarize',$static)
 $testFolder=[IO.Directory]::CreateDirectory((Join-Path ([IO.Path]::GetTempPath()) ('pull-history-test-'+[guid]::NewGuid())))
 try{
