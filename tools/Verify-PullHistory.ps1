@@ -32,6 +32,36 @@ if ($metric.RaidDps -ne 21600 -or !$metric.RoundedRate -or $metric.DamageParse -
 $fixture=[Text.Json.JsonDocument]::Parse('{"startTime":100000,"fights":[{"id":1,"kill":false,"startTime":100,"endTime":100100},{"id":2,"kill":true,"startTime":200000,"endTime":732000}]}')
 $matched=$plugin.GetMethod('MatchFight',$static).Invoke($null,@($fixture.RootElement,[long]300001,[double]531))
 if($matched -ne 2){throw 'Report matching selected the wrong pull'}
+Add-Type -TypeDefinition @"
+using System;
+using System.Net;
+using System.Net.Http;
+using System.Threading;
+using System.Threading.Tasks;
+public sealed class RankingFixture : HttpMessageHandler {
+    public int Calls;
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage req,CancellationToken token) {
+        Calls++;
+        string body=await req.Content.ReadAsStringAsync(token);
+        string json;
+        if(req.RequestUri.AbsolutePath=="/oauth/token") json="""{"access_token":"fixture"}""";
+        else if(body.Contains("recentReports")) json="""{"data":{"characterData":{"character":{"recentReports":{"data":[{"code":"stale","startTime":1,"endTime":2},{"code":"current","startTime":100000,"endTime":900000}]}}}}}""";
+        else if(body.Contains("rankings") && body.Contains("current")) json="""{"data":{"reportData":{"report":{"rankings":{"data":[{"roles":{"dps":{"characters":[{"name":"Example Player","amount":21605.6,"rankPercent":26}]}}}]}}}}}""";
+        else if(body.Contains("fights") && body.Contains("current")) json="""{"data":{"reportData":{"report":{"startTime":100000,"fights":[{"id":2,"kill":true,"startTime":200000,"endTime":732000}]}}}}""";
+        else throw new InvalidOperationException("Unexpected ranking fixture request.");
+        return new HttpResponseMessage(HttpStatusCode.OK){Content=new StringContent(json)};
+    }
+}
+"@
+$handler=[RankingFixture]::new()
+$transport=[Net.Http.HttpClient]::new($handler)
+try {
+    $startAt=[DateTimeOffset]::FromUnixTimeMilliseconds(300001).UtcDateTime
+    $task=$plugin.GetMethod('FetchRanks',$static).Invoke($null,@($null,'fixture','fixture',$startAt,[double]531,[Threading.CancellationToken]::None,'Example Player','alpha','EU',$transport))
+    $table=$task.GetAwaiter().GetResult()
+    if($handler.Calls -ne 4 -or $table -notmatch 'Example Player\s+21605.6\s+26'){throw 'Automatic future pull fixture failed'}
+    'Automatic character report discovery, fight selection and ranking import verified with simulated FF Logs responses.'
+} finally {$transport.Dispose()}
 $summary=$plugin.GetMethod('Summarize',$static)
 $testFolder=[IO.Directory]::CreateDirectory((Join-Path ([IO.Path]::GetTempPath()) ('pull-history-test-'+[guid]::NewGuid())))
 try{
@@ -52,6 +82,16 @@ try{
     $config=[Activator]::CreateInstance($plugin.GetNestedType('PlaybackSettings'))
     $config.PullLimit=2
     $plugin.GetField('playbackSettings',$instance).SetValue($owner,$config)
+    $enabledAt=[DateTime]::UtcNow
+    $config.AutoRanksFromUtc=$enabledAt
+    $fixtureMeta=[Activator]::CreateInstance($plugin.GetNestedType('PullSummary',[Reflection.BindingFlags]::NonPublic),@('0:10',$null,'Success'))
+    $plugin.GetField('analysisSummary',$instance).SetValue($owner,$fixtureMeta)
+    $eligible=$plugin.GetMethod('EligibleForAutoRanks',$instance)
+    $plugin.GetField('first',$instance).SetValue($owner,$enabledAt.AddMinutes(-1))
+    if($eligible.Invoke($owner,@())){throw 'Automatic ranking lookup included an old pull'}
+    $plugin.GetField('first',$instance).SetValue($owner,$enabledAt.AddMinutes(1))
+    if(!$eligible.Invoke($owner,@())){throw 'Automatic ranking lookup excluded a new clear'}
+    $config.AutoRanksFromUtc=[DateTime]::MinValue
     $module=[Runtime.CompilerServices.RuntimeHelpers]::GetUninitializedObject($assembly.GetType('BossMod.Dawntrail.Savage.M10STheXtremes.M10STheXtremes',$true))
     1..3|ForEach-Object{
         $plugin.GetMethod('Begin',$instance).Invoke($owner,@($module))

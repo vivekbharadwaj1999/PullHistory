@@ -160,6 +160,7 @@ public sealed partial class Plugin
         if(!ImGui.BeginPopup("Pull history settings")) return;
         try
         {
+            DrawAutomaticReports();
             ImGui.TextUnformatted("Log folder");
             ImGui.TextUnformatted(PullFolder().FullName);
             if (ImGui.Button("Choose log folder..."))

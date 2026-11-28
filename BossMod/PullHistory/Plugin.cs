@@ -46,6 +46,7 @@ public sealed partial class Plugin : IAsyncDalamudPlugin
         public int Version { get; set; } = 1;
         public string LogFolder { get; set; }
         public Dictionary<string, Dictionary<ulong, ReportMetrics>> Reports { get; set; } = new();
+        public DateTime AutoRanksFromUtc { get; set; }
         public int PullLimit { get; set; } = 100;
         public bool ShowRotationsAndCastBars { get; set; }
     }

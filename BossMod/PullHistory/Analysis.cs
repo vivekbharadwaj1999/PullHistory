@@ -56,6 +56,7 @@ public sealed partial class Plugin
         var amountLabel = showHealing ? "Healing" : "Damage";
 
         DrawReportImport();
+        if (EligibleForAutoRanks() && !string.IsNullOrEmpty(autoStatus)) ImGui.TextDisabled(autoStatus);
         if (showHealing)
             ImGui.TextWrapped("Effective healing and overheal are estimated from HP before each heal. Raw HPS includes both. Missing HP samples remain unclassified.");
         if (ImGui.BeginTable(showHealing ? "Party healing" : "Party damage",showHealing ? 9 : 7,ImGuiTableFlags.BordersInnerH | ImGuiTableFlags.Resizable))

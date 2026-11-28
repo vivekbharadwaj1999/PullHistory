@@ -20,7 +20,76 @@ public sealed partial class Plugin
     private static readonly HttpClient logsHttp = new() { Timeout=TimeSpan.FromSeconds(20) };
     private string reportUrl="", clientId="", clientSecret="";
     private Task<string> pendingReport;
-    private bool linkedSession;
+    private string autoStatus;
+    private int automaticAttempts;
+    private DateTime retryAt;
+    private bool automaticPending;
+
+    private void DrawAutomaticReports()
+    {
+        ImGui.Separator();
+        ImGui.TextUnformatted("FF Logs for future clears");
+        if (playbackSettings.AutoRanksFromUtc != default)
+        {
+            ImGui.TextUnformatted("Automatic lookup enabled.");
+            if (ImGui.Button("Disable automatic lookup"))
+            {
+                playbackSettings.AutoRanksFromUtc=default;
+                pluginInterface.SavePluginConfig(playbackSettings);
+                try
+                {
+                    ReportCredential.Remove();
+                }
+                catch (Exception ex) { log.Warning(ex,"Could not remove saved FF Logs credential."); }
+                clientId=clientSecret="";
+                if (automaticPending) { playbackCancel?.Cancel(); pendingReport=null; automaticPending=false; }
+                autoStatus=null;
+            }
+        }
+        else
+        {
+            ImGui.InputText("API client ID##auto",ref clientId,128);
+            ImGui.InputText("API client secret##auto",ref clientSecret,256,ImGuiInputTextFlags.Password);
+            ImGui.TextUnformatted("Saved in Windows Credential Manager. Uses your character's public reports.");
+            if (ImGui.Button("Enable for future fights"))
+            {
+                try
+                {
+                    if(string.IsNullOrWhiteSpace(clientId) || string.IsNullOrWhiteSpace(clientSecret)) throw new InvalidOperationException("Enter both FF Logs API client fields.");
+                    ReportCredential.Save(clientId.Trim(),clientSecret.Trim());
+                    playbackSettings.AutoRanksFromUtc=DateTime.UtcNow;
+                    pluginInterface.SavePluginConfig(playbackSettings);
+                    autoStatus="Enabled for future fights.";
+                }
+                catch(Exception ex) { autoStatus=ex.Message; }
+            }
+        }
+        if (!string.IsNullOrEmpty(autoStatus)) ImGui.TextWrapped(autoStatus);
+        ImGui.Separator();
+    }
+
+    private bool EligibleForAutoRanks() => playbackSettings.AutoRanksFromUtc!=default &&
+        first.ToUniversalTime()>=playbackSettings.AutoRanksFromUtc && analysisSummary.Outcome=="Success";
+
+    private void StartAutomaticReport()
+    {
+        try
+        {
+            var state=BossMod.Service.PlayerState;
+            var name=state.CharacterName.ToString();
+            var home=state.HomeWorld.Value;
+            string server=home.Name.ExtractText().ToLowerInvariant();
+            string region=home.DataCenter.Value.Region.RowId switch {1=>"JP",2=>"NA",3=>"EU",4=>"OC",_=>""};
+            if(region.Length==0 || !damageRanks.Any(p=>p.Name==name)) throw new InvalidOperationException("Open this clear on a participating character to match FF Logs.");
+            var pair=ReportCredential.Load();
+            automaticPending=true;
+            automaticAttempts++;
+            retryAt=DateTime.MaxValue;
+            autoStatus="Looking for this clear in FF Logs…";
+            pendingReport=FetchRanks(null,pair.Id,pair.Secret,first.ToUniversalTime(),(last-first).TotalSeconds,playbackCancel.Token,name,server,region);
+        }
+        catch(Exception ex) { autoStatus=ex.Message; retryAt=DateTime.MaxValue; }
+    }
 
     private void DrawReportLink()
     {
@@ -41,7 +110,7 @@ public sealed partial class Plugin
             importMessage="Enter a report URL and both FF Logs API client fields.";
             return;
         }
-        linkedSession=true;
+        automaticPending=false;
         importMessage=null;
         pendingReport=FetchRanks(match.Groups[1].Value,clientId.Trim(),clientSecret.Trim(),first.ToUniversalTime(),(last-first).TotalSeconds,playbackCancel.Token);
     }
@@ -58,7 +127,12 @@ public sealed partial class Plugin
             }
             catch(Exception ex) { importMessage=ex.Message; }
         }
-        if(linkedSession && analysisSummary.Outcome=="Success") StartReportLookup();
+        retryAt=DateTime.MaxValue;
+        automaticAttempts=0;
+        automaticPending=false;
+        autoStatus=null;
+        if(EligibleForAutoRanks() && !(playbackSettings.Reports.GetValueOrDefault(playbackFile.Name)?.Values.Any(v=>v.RaidDps.HasValue && !v.RoundedRate && v.DamageParse.HasValue) ?? false))
+            StartAutomaticReport();
     }
 
     private void StoreReport(string text,bool healing)
@@ -71,30 +145,74 @@ public sealed partial class Plugin
 
     private void FinishReportLookup()
     {
+        if(pendingReport==null && DateTime.UtcNow>=retryAt && EligibleForAutoRanks()) StartAutomaticReport();
         if(pendingReport?.IsCompleted!=true) return;
         var task=pendingReport;
         pendingReport=null;
         try { StoreReport(task.GetAwaiter().GetResult(),false); importMessage="Loaded rDPS and available damage parses for the matched fight."; }
-        catch(Exception ex) { importMessage=ex.Message; }
+        catch(Exception ex)
+        {
+            importMessage=ex.Message;
+            if(automaticPending && automaticAttempts<4 && ex is PendingRanksException)
+            {
+                retryAt=DateTime.UtcNow.AddSeconds(60*automaticAttempts);
+                importMessage+=" Checking again while this pull is open.";
+            }
+        }
+        if(automaticPending) autoStatus=importMessage;
+        automaticPending=false;
     }
 
-    private static async Task<string> FetchRanks(string code,string id,string secret,DateTime start,double duration,CancellationToken ct)
+    private sealed class PendingRanksException(string message) : Exception(message);
+
+    private static async Task<string> FetchRanks(string code,string id,string secret,DateTime start,double duration,CancellationToken ct,string character=null,string server=null,string region=null,HttpClient transport=null)
     {
+        transport??=logsHttp;
         using var auth=new HttpRequestMessage(HttpMethod.Post,"https://www.fflogs.com/oauth/token");
         auth.Headers.Authorization=new AuthenticationHeaderValue("Basic",Convert.ToBase64String(Encoding.UTF8.GetBytes(id+":"+secret)));
         auth.Content=new FormUrlEncodedContent(new Dictionary<string,string>{{"grant_type","client_credentials"}});
-        using var tokenResponse=await logsHttp.SendAsync(auth,ct).ConfigureAwait(false);
+        using var tokenResponse=await transport.SendAsync(auth,ct).ConfigureAwait(false);
         if (!tokenResponse.IsSuccessStatusCode) throw new InvalidOperationException($"FF Logs authentication failed ({(int)tokenResponse.StatusCode}). Check the API client fields.");
         using var tokenDoc=JsonDocument.Parse(await tokenResponse.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
         var token=tokenDoc.RootElement.GetProperty("access_token").GetString();
-        var info=await Query("query($c:String!){reportData{report(code:$c){startTime fights{id startTime endTime kill}}}}",new { c=code });
-        var report=info.GetProperty("reportData").GetProperty("report");
-        if(report.ValueKind!=JsonValueKind.Object) throw new InvalidOperationException("FF Logs could not read that report.");
-        int fight=MatchFight(report,new DateTimeOffset(start).ToUnixTimeMilliseconds(),duration);
+        long utcStart=new DateTimeOffset(start).ToUnixTimeMilliseconds();
+        int fight;
+        if(code==null)
+        {
+            var recent=await Query("query($n:String!,$s:String!,$r:String!){characterData{character(name:$n,serverSlug:$s,serverRegion:$r){recentReports(limit:25){data{code startTime endTime}}}}}",new { n=character,s=server,r=region });
+            var actor=recent.GetProperty("characterData").GetProperty("character");
+            if(actor.ValueKind!=JsonValueKind.Object || !actor.TryGetProperty("recentReports",out var reports) || reports.ValueKind!=JsonValueKind.Object)
+                throw new PendingRanksException("No visible FF Logs reports found for this character yet.");
+            fight=0;
+            foreach(var candidate in reports.GetProperty("data").EnumerateArray())
+            {
+                if(candidate.GetProperty("startTime").GetDouble()>utcStart+30000 || candidate.GetProperty("endTime").GetDouble()<utcStart-30000) continue;
+                var candidateCode=candidate.GetProperty("code").GetString();
+                var report=await ReadReport(candidateCode);
+                if(report.ValueKind!=JsonValueKind.Object) continue;
+                try { fight=MatchFight(report,utcStart,duration); }
+                catch(InvalidOperationException) { continue; }
+                code=candidateCode;
+                break;
+            }
+            if(code==null) throw new PendingRanksException("Waiting for a visible FF Logs report that contains this clear.");
+        }
+        else
+        {
+            var report=await ReadReport(code);
+            if(report.ValueKind!=JsonValueKind.Object) throw new InvalidOperationException("FF Logs could not read that report.");
+            fight=MatchFight(report,utcStart,duration);
+        }
+
+        async Task<JsonElement> ReadReport(string reportCode)
+        {
+            var info=await Query("query($c:String!){reportData{report(code:$c){startTime fights{id startTime endTime kill}}}}",new {c=reportCode});
+            return info.GetProperty("reportData").GetProperty("report");
+        }
         var ranked=await Query("query($c:String!,$f:Int!){reportData{report(code:$c){rankings(fightIDs:[$f],playerMetric:rdps,compare:Parses,timeframe:Today)}}}",new {c=code,f=fight});
         var data=ranked.GetProperty("reportData").GetProperty("report").GetProperty("rankings");
         if(data.ValueKind!=JsonValueKind.Object || !data.TryGetProperty("data",out var entries) || entries.GetArrayLength()!=1)
-            throw new InvalidOperationException("FF Logs has no published rankings for this fight.");
+            throw new PendingRanksException("FF Logs has no published rankings for this fight.");
         var players=entries[0].GetProperty("roles").EnumerateObject().SelectMany(role=>role.Value.GetProperty("characters").EnumerateArray()).Where(p=>!p.TryGetProperty("id_2",out _) && p.TryGetProperty("amount",out var v) && v.ValueKind==JsonValueKind.Number).ToArray();
         if(players.Length==0) throw new InvalidOperationException("No ranked players returned.");
         var missing=players.Where(p=>!p.TryGetProperty("name",out var n) || string.IsNullOrWhiteSpace(n.GetString())).Select(p=>p.GetProperty("id").GetInt32()).Distinct().ToArray();
@@ -119,7 +237,7 @@ public sealed partial class Plugin
             using var request=new HttpRequestMessage(HttpMethod.Post,"https://www.fflogs.com/api/v2/client");
             request.Headers.Authorization=new AuthenticationHeaderValue("Bearer",token);
             request.Content=JsonContent.Create(new {query,variables});
-            using var response=await logsHttp.SendAsync(request,ct).ConfigureAwait(false);
+            using var response=await transport.SendAsync(request,ct).ConfigureAwait(false);
             if(!response.IsSuccessStatusCode) throw new InvalidOperationException($"FF Logs returned HTTP {(int)response.StatusCode}.");
             using var json=JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
             if(json.RootElement.TryGetProperty("errors",out _)) throw new InvalidOperationException("FF Logs declined the report query. Check report visibility and access.");
